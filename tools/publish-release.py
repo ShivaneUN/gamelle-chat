@@ -23,8 +23,20 @@ ROOT = Path(__file__).resolve().parents[1]
 REPO = "ShivaneUN/gamelle-chat"
 CERT_SHA = "4ff276a141fb3508e842156a87047230312c92ee04a8fb4b67a9c32d95f6805f"
 SIGNER_URL = "https://github.com/patrickfav/uber-apk-signer/releases/download/v1.3.0/uber-apk-signer-1.3.0.jar"
-KEY_PROPS = ROOT / "mobile/android/key.properties"
-KEYSTORE = ROOT / "mobile/android/app/gamelle-release.jks"
+def _find_key():
+    """Cherche la clé sur le PC (jamais sur GitHub). Ordre : dépôt, .local-secrets ici, .local-secrets du dossier parent."""
+    candidates = [
+        (ROOT / "mobile/android/key.properties", ROOT / "mobile/android/app"),
+        (ROOT / ".local-secrets/android-signing/key.properties", ROOT / ".local-secrets/android-signing"),
+        (ROOT.parent / ".local-secrets/android-signing/key.properties", ROOT.parent / ".local-secrets/android-signing"),
+    ]
+    for props, store_dir in candidates:
+        if props.exists():
+            return props, store_dir
+    return candidates[0]
+
+
+KEY_PROPS, KEY_STORE_DIR = _find_key()
 PUBLIC = ROOT / "public"
 ASSETS_NODE = ROOT / "mobile/android/app/src/main/assets/nodejs-project"
 INT_DEC = 0x10
@@ -249,7 +261,7 @@ def download(url: str, dest: Path) -> None:
 
 
 def signer_jar() -> Path:
-    dest = Path("/tmp/apktools/uber-apk-signer.jar")
+    dest = Path(tempfile.gettempdir()) / "apktools" / "uber-apk-signer.jar"
     if not dest.exists():
         download(SIGNER_URL, dest)
     return dest
@@ -278,10 +290,27 @@ def stage_public(stage: Path) -> None:
     shutil.copyfile(ROOT / "server.js", server_dest)
 
 
+def rebuild_zip(src: Path, dst: Path, stage: Path, names: list) -> None:
+    """Recopie l'APK en remplaçant les fichiers de stage/ et sans l'ancienne signature (sans l'outil zip)."""
+    replaced = set(names)
+
+    def dropped(n: str) -> bool:
+        return n.startswith("META-INF/") and (n.endswith(".SF") or n.endswith(".RSA") or n == "META-INF/MANIFEST.MF")
+
+    tmp = dst.with_suffix(".tmp")
+    with zipfile.ZipFile(src) as zin, zipfile.ZipFile(tmp, "w") as zout:
+        for info in zin.infolist():
+            if info.filename in replaced or dropped(info.filename):
+                continue
+            zout.writestr(info, zin.read(info.filename))
+        for n in names:
+            zout.write(stage / n, n, compress_type=zipfile.ZIP_DEFLATED)
+    tmp.replace(dst)
+
+
 def build_apk(base_apk: Path, version: str, version_code: int, out_apk: Path) -> None:
     work = Path(tempfile.mkdtemp(prefix="gamelle-rel-"))
     unsigned = work / "unsigned.apk"
-    shutil.copyfile(base_apk, unsigned)
     with zipfile.ZipFile(base_apk) as z:
         manifest = bytearray(z.read("AndroidManifest.xml"))
     manifest = patch_manifest(manifest, version, version_code)
@@ -298,14 +327,18 @@ def build_apk(base_apk: Path, version: str, version_code: int, out_apk: Path) ->
     for p in (stage / "assets/nodejs-project/public").rglob("*"):
         if p.is_file():
             names.append(p.relative_to(stage).as_posix())
-    run(["zip", "-q", "-u", str(unsigned), *names], cwd=stage)
-    run(["zip", "-q", "-d", str(unsigned), "META-INF/*.SF", "META-INF/*.RSA", "META-INF/MANIFEST.MF"])
+    rebuild_zip(base_apk, unsigned, stage, names)
+    if not KEY_PROPS.exists():
+        raise SystemExit("Clé de signature introuvable (key.properties). Mets-la dans .local-secrets/android-signing/.")
     props = read_props(KEY_PROPS)
+    keystore = Path(props.get("storeFile", "gamelle-release.jks"))
+    if not keystore.is_absolute():
+        keystore = KEY_STORE_DIR / keystore
     signed_dir = work / "signed"
     run([
         "java", "-jar", str(signer_jar()),
         "-a", str(unsigned),
-        "--ks", str(KEYSTORE),
+        "--ks", str(keystore),
         "--ksAlias", props.get("keyAlias", "gamelle"),
         "--ksPass", props["storePassword"],
         "--ksKeyPass", props.get("keyPassword", props["storePassword"]),
@@ -345,7 +378,93 @@ def verify_apk(base_apk: Path, new_apk: Path, version: str, version_code: int) -
             b = new.getinfo(name_lib)
             if a.CRC != b.CRC or a.file_size != b.file_size:
                 raise SystemExit(f"librairie native modifiée : {name_lib}")
-    run(["bash", str(ROOT / "tools/check-no-private-secrets.sh"), str(new_apk)])
+    check_no_private_secrets(new_apk)
+
+
+def check_no_private_secrets(apk: Path) -> None:
+    """Version Python de tools/check-no-private-secrets.sh (marche aussi sous Windows)."""
+    import re
+    fails = []
+    patterns = []
+    for base in (ROOT, ROOT.parent):
+        pf = base / ".local-secrets/forbidden-public-patterns.txt"
+        if pf.exists():
+            for line in pf.read_text(encoding="utf-8").splitlines():
+                line = line.strip()
+                if line and not line.startswith("#"):
+                    patterns.append(re.compile(line.encode(), re.I))
+    jwt_src = re.compile(rb"\beyJ[A-Za-z0-9_-]{20,}\.")
+    jwt_apk = re.compile(rb"\beyJ[A-Za-z0-9_-]{30,}\.")
+
+    def git(*args):
+        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True)
+
+    tracked = git("ls-files", "-z").stdout.split("\0")
+    for f in tracked:
+        path = ROOT / f
+        if not f or not path.is_file() or f.startswith(".local-secrets/") or f == "tools/check-no-private-secrets.sh":
+            continue
+        data = path.read_bytes()
+        if b"\0" in data[:8000]:
+            continue
+        for pat in patterns:
+            if pat.search(data):
+                fails.append(f"motif perso interdit dans {f}")
+        if not f.endswith((".example", ".md")) and jwt_src.search(data):
+            fails.append(f"possible token JWT dans {f}")
+    for f in ("tunnel.token", "mobile/android/app/src/main/assets/tunnel.token",
+              "mobile/android/app/src/main/assets/nodejs-project/tunnel.token"):
+        if f in tracked:
+            fails.append(f"{f} est suivi par git")
+
+    def public_url(raw: bytes):
+        try:
+            return str(json.loads(raw.decode("utf-8")).get("publicUrl") or "").strip()
+        except Exception as e:
+            return "ERR:" + str(e)
+
+    for f in ("tunnel.config.json", "mobile/android/app/src/main/assets/tunnel.config.json",
+              "mobile/android/app/src/main/assets/nodejs-project/tunnel.config.json"):
+        path = ROOT / f
+        if not path.exists():
+            fails.append(f"manque {f}")
+            continue
+        url = public_url(path.read_bytes())
+        if url.startswith("ERR:"):
+            fails.append(f"{f} JSON invalide")
+        elif url and "TON-" not in url:
+            fails.append(f"{f} a publicUrl non vide (interdit en public)")
+    if git("check-ignore", "-q", ".local-secrets").returncode != 0 and \
+            git("check-ignore", "-q", ".local-secrets/tunnel.config.json").returncode != 0:
+        fails.append(".local-secrets n'est pas gitignored")
+
+    with zipfile.ZipFile(apk) as z:
+        names = z.namelist()
+        if any(re.search(r"tunnel\.token|\.local-secrets", n, re.I) for n in names):
+            fails.append("APK contient tunnel.token ou .local-secrets")
+        for n in ("assets/tunnel.config.json", "assets/nodejs-project/tunnel.config.json"):
+            if n in names:
+                url = public_url(z.read(n))
+                if url and not url.startswith("ERR:") and "TON-" not in url:
+                    fails.append("APK tunnel config publicUrl non vide")
+        for n in names:
+            data = z.read(n)
+            if jwt_apk.search(data):
+                fails.append(f"APK : possible token JWT ({n})")
+            for pat in patterns:
+                if pat.search(data):
+                    fails.append(f"APK : motif perso interdit ({n})")
+    raw = apk.read_bytes()
+    if jwt_apk.search(raw):
+        fails.append("APK : possible token JWT")
+    for pat in patterns:
+        if pat.search(raw):
+            fails.append("APK : motif perso interdit")
+    if fails:
+        for f in dict.fromkeys(fails):
+            print("FAIL:", f)
+        raise SystemExit("Des secrets / liens perso risquent d'être publics. Corrige avant la maj.")
+    print("OK : aucun secret ni lien perso dans le dépôt et l'APK.")
 
 
 VERSION_FILES = [

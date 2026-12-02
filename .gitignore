@@ -33,3 +33,7 @@ mobile/android/app/src/main/assets/nodejs-project/tunnel.token
 npm-debug.log*
 .DS_Store
 Thumbs.db
+
+# Raccourcis locaux d envoi (restent sur le PC)
+/Envoyer modifs (sans release).bat
+/Envoyer modifs + release.bat

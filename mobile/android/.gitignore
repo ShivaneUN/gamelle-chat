@@ -7,9 +7,7 @@ gradle-wrapper.jar
 GeneratedPluginRegistrant.java
 .cxx/
 
-# Project OTA signing (shared so Cloud Agent builds can update the tablet).
-# key.properties
-# **/*.keystore
-# **/*.jks
-!key.properties
-!app/gamelle-release.jks
+# Clé de signature : JAMAIS sur GitHub. Elle reste dans gamelle-chat\.local-secrets\android-signing\
+key.properties
+**/*.keystore
+**/*.jks
