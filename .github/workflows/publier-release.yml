@@ -1,9 +1,13 @@
-# Bouton « Publier une release » : fabrique l'APK signé et l'envoie sur GitHub Releases.
-# La tablette le reçoit ensuite comme une mise à jour normale (même clé, sans désinstaller).
+# Publie une release : fabrique l'APK signé et l'envoie sur GitHub Releases.
+# Se lance tout seul quand un commit envoyé contient [release] (raccourci « Envoyer + release »),
+# ou à la main : Actions > Publier une release > Run workflow.
+# La tablette la reçoit comme une mise à jour normale (même clé, sans désinstaller).
 # La clé de signature vient des Secrets GitHub, jamais du dépôt.
 name: Publier une release
 
 on:
+  push:
+    branches: ["cursor/restore-0-2-25-e212"]
   workflow_dispatch:
     inputs:
       notes:
@@ -24,12 +28,13 @@ concurrency:
 
 jobs:
   publier:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[release]')
     runs-on: ubuntu-latest
     steps:
       - name: Récupérer le code
         uses: actions/checkout@v4
         with:
-          ref: ${{ inputs.branche }}
+          ref: ${{ inputs.branche || github.ref_name }}
 
       - name: Installer Java (signature de l'APK)
         uses: actions/setup-java@v4
@@ -61,10 +66,12 @@ jobs:
       - name: Fabriquer, signer et publier
         env:
           GH_TOKEN: ${{ github.token }}
-          NOTES: ${{ inputs.notes }}
+          NOTES_IN: ${{ inputs.notes || github.event.head_commit.message }}
         run: |
           git config user.name "gamelle-release-bot"
           git config user.email "gamelle-release-bot@users.noreply.github.com"
+          NOTES="$(printf '%s' "$NOTES_IN" | sed 's/\[release\]//g; s/^ *//')"
+          [ -n "$NOTES" ] || NOTES="Mise à jour Gamelle Chat."
           python3 tools/publish-release.py --publish --notes "$NOTES"
 
       - name: Effacer la clé
