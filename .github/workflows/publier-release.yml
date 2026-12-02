@@ -1,0 +1,72 @@
+# Bouton « Publier une release » : fabrique l'APK signé et l'envoie sur GitHub Releases.
+# La tablette le reçoit ensuite comme une mise à jour normale (même clé, sans désinstaller).
+# La clé de signature vient des Secrets GitHub, jamais du dépôt.
+name: Publier une release
+
+on:
+  workflow_dispatch:
+    inputs:
+      notes:
+        description: "Ce qui change dans cette version"
+        default: "Mise à jour Gamelle Chat."
+        required: true
+      branche:
+        description: "Branche à publier (celle de la tablette)"
+        default: "cursor/restore-0-2-25-e212"
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publier-release
+  cancel-in-progress: false
+
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Récupérer le code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branche }}
+
+      - name: Installer Java (signature de l'APK)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Remettre la clé de signature (depuis les Secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.GAMELLE_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.GAMELLE_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.GAMELLE_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.GAMELLE_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$STORE_PASSWORD" ]; then
+            echo "::error::Secrets GAMELLE_* manquants (Settings > Secrets and variables > Actions)."
+            exit 1
+          fi
+          echo "$KEYSTORE_B64" | base64 -d > mobile/android/app/gamelle-release.jks
+          {
+            echo "storePassword=$STORE_PASSWORD"
+            echo "keyPassword=${KEY_PASSWORD:-$STORE_PASSWORD}"
+            echo "keyAlias=${KEY_ALIAS:-gamelle}"
+            echo "storeFile=gamelle-release.jks"
+          } > mobile/android/key.properties
+          # Ne jamais committer ces fichiers depuis le robot.
+          git update-index --assume-unchanged mobile/android/key.properties mobile/android/app/gamelle-release.jks 2>/dev/null || true
+
+      - name: Fabriquer, signer et publier
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NOTES: ${{ inputs.notes }}
+        run: |
+          git config user.name "gamelle-release-bot"
+          git config user.email "gamelle-release-bot@users.noreply.github.com"
+          python3 tools/publish-release.py --publish --notes "$NOTES"
+
+      - name: Effacer la clé
+        if: always()
+        run: rm -f mobile/android/key.properties mobile/android/app/gamelle-release.jks
