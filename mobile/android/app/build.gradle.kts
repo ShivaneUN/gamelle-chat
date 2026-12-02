@@ -5,14 +5,25 @@ plugins {
 }
 
 import java.util.Properties
+import java.io.File
 import java.io.FileInputStream
 
 // Clé de signature : lue depuis key.properties (sur ton PC, jamais sur GitHub)
 // ou depuis des variables d'environnement (builds automatiques / secrets).
+// Ordre de recherche : mobile/android/key.properties, puis .local-secrets/android-signing/key.properties
+// (dossier ignoré par Git à la racine du projet : la clé y reste même après un git pull).
 val keystoreProperties = Properties()
-val keystorePropertiesFile = rootProject.file("key.properties")
-if (keystorePropertiesFile.exists()) {
+val keystorePropertiesFile = listOf(
+    rootProject.file("key.properties"),
+    rootProject.file("../../.local-secrets/android-signing/key.properties"),
+).firstOrNull { it.exists() }
+if (keystorePropertiesFile != null) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+    // storeFile relatif = relatif au dossier du key.properties (sauf l'ancien emplacement, relatif à app/)
+    val store = keystoreProperties["storeFile"] as String?
+    if (store != null && keystorePropertiesFile.parentFile.name == "android-signing" && !File(store).isAbsolute) {
+        keystoreProperties["storeFile"] = File(keystorePropertiesFile.parentFile, store).absolutePath
+    }
 } else {
     System.getenv("GAMELLE_STORE_FILE")?.let { keystoreProperties["storeFile"] = it }
     System.getenv("GAMELLE_STORE_PASSWORD")?.let { keystoreProperties["storePassword"] = it }
@@ -80,8 +91,8 @@ tasks.matching { it.name.startsWith("package") && it.name.endsWith("Release") }.
     doFirst {
         if (!hasReleaseKey) {
             throw GradleException(
-                "Clé de signature introuvable. Mets key.properties dans mobile/android et le fichier .jks dans mobile/android/app " +
-                "(ils ne sont plus sur GitHub), ou définis GAMELLE_STORE_FILE, GAMELLE_STORE_PASSWORD, " +
+                "Clé de signature introuvable. Mets key.properties + le fichier .jks dans .local-secrets/android-signing/ " +
+                "à la racine du projet (ils ne sont plus sur GitHub), ou définis GAMELLE_STORE_FILE, GAMELLE_STORE_PASSWORD, " +
                 "GAMELLE_KEY_ALIAS et GAMELLE_KEY_PASSWORD."
             )
         }
