@@ -7,11 +7,20 @@ plugins {
 import java.util.Properties
 import java.io.FileInputStream
 
+// Clé de signature : lue depuis key.properties (sur ton PC, jamais sur GitHub)
+// ou depuis des variables d'environnement (builds automatiques / secrets).
 val keystoreProperties = Properties()
 val keystorePropertiesFile = rootProject.file("key.properties")
 if (keystorePropertiesFile.exists()) {
     keystoreProperties.load(FileInputStream(keystorePropertiesFile))
+} else {
+    System.getenv("GAMELLE_STORE_FILE")?.let { keystoreProperties["storeFile"] = it }
+    System.getenv("GAMELLE_STORE_PASSWORD")?.let { keystoreProperties["storePassword"] = it }
+    System.getenv("GAMELLE_KEY_ALIAS")?.let { keystoreProperties["keyAlias"] = it }
+    System.getenv("GAMELLE_KEY_PASSWORD")?.let { keystoreProperties["keyPassword"] = it }
 }
+val hasReleaseKey = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    .all { !(keystoreProperties[it] as String?).isNullOrBlank() }
 
 android {
     namespace = "com.gamelle.gamelle_chat"
@@ -45,7 +54,7 @@ android {
 
     signingConfigs {
         create("release") {
-            if (keystorePropertiesFile.exists()) {
+            if (hasReleaseKey) {
                 keyAlias = keystoreProperties["keyAlias"] as String
                 keyPassword = keystoreProperties["keyPassword"] as String
                 storeFile = file(keystoreProperties["storeFile"] as String)
@@ -56,11 +65,25 @@ android {
 
     buildTypes {
         release {
-            signingConfig = if (keystorePropertiesFile.exists()) {
+            signingConfig = if (hasReleaseKey) {
                 signingConfigs.getByName("release")
             } else {
                 signingConfigs.getByName("debug")
             }
+        }
+    }
+}
+
+// Sans la vraie clé, on refuse de fabriquer l'APK release : signé avec une autre clé,
+// la tablette refuserait la mise à jour. (Le mode debug / flutter run marche toujours.)
+tasks.matching { it.name.startsWith("package") && it.name.endsWith("Release") }.configureEach {
+    doFirst {
+        if (!hasReleaseKey) {
+            throw GradleException(
+                "Clé de signature introuvable. Mets key.properties dans mobile/android et le fichier .jks dans mobile/android/app " +
+                "(ils ne sont plus sur GitHub), ou définis GAMELLE_STORE_FILE, GAMELLE_STORE_PASSWORD, " +
+                "GAMELLE_KEY_ALIAS et GAMELLE_KEY_PASSWORD."
+            )
         }
     }
 }
