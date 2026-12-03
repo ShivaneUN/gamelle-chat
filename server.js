@@ -254,6 +254,50 @@ function isLanRequest(req) {
   return isPrivateIp(ip);
 }
 
+// --- Limite d'essais (connexion, code de la 2e caméra) ---
+// Clé = IP réelle (derrière Cloudflare : cf-connecting-ip) + plafond global anti-rotation d'IP.
+function clientKey(req) {
+  const h = (req && req.headers) || {};
+  const cf = String(h['cf-connecting-ip'] || '').trim();
+  if (cf) return 'cf:' + cf.slice(0, 64);
+  return 'ip:' + String((req && req.socket && req.socket.remoteAddress) || '').replace(/^::ffff:/i, '');
+}
+
+function makeLimiter(maxPerKey, maxGlobal, windowMs) {
+  const hits = new Map();
+  let global = [];
+  function prune(now) {
+    global = global.filter((t) => now - t < windowMs);
+    for (const [k, arr] of hits) {
+      const kept = arr.filter((t) => now - t < windowMs);
+      if (kept.length) hits.set(k, kept);
+      else hits.delete(k);
+    }
+  }
+  return {
+    blocked(key) {
+      const now = Date.now();
+      prune(now);
+      return (hits.get(key) || []).length >= maxPerKey || global.length >= maxGlobal;
+    },
+    fail(key) {
+      const now = Date.now();
+      const arr = hits.get(key) || [];
+      arr.push(now);
+      hits.set(key, arr);
+      global.push(now);
+    },
+    reset(key) {
+      hits.delete(key);
+    },
+  };
+}
+
+const LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const loginLimiter = makeLimiter(5, 30, LIMIT_WINDOW_MS);
+const satelliteLimiter = makeLimiter(5, 20, LIMIT_WINDOW_MS);
+const MIN_PASSWORD = 8;
+
 function parseCookies(req) {
   const out = {};
   const raw = String(req.headers && req.headers.cookie || '');
@@ -746,8 +790,8 @@ app.post('/api/auth/register', (req, res) => {
   if (!/^[a-zA-Z0-9._-]+$/.test(username)) {
     return res.status(400).json({ ok: false, error: 'Identifiant : lettres, chiffres, . _ -' });
   }
-  if (password.length < 4 || password.length > 128) {
-    return res.status(400).json({ ok: false, error: 'Mot de passe trop court' });
+  if (password.length < MIN_PASSWORD || password.length > 128) {
+    return res.status(400).json({ ok: false, error: `Mot de passe trop court (min. ${MIN_PASSWORD})` });
   }
   const accounts = readAccounts();
   const wanted = normUser(username);
@@ -801,6 +845,11 @@ app.post('/api/auth/login', (req, res) => {
     const username = String(body['gamelle-id'] || body['gamelle-user'] || body.username || '').trim();
     const password = String(body['gamelle-secret'] || body['gamelle-pass'] || body.password || '');
     const accounts = readAccounts();
+    const limitKey = clientKey(req);
+    const limited = !isLocalRequest(req);
+    if (limited && loginLimiter.blocked(limitKey)) {
+      return sendLoginFail(req, res, 429, 'Trop d’essais ratés. Réessaie dans 10 minutes.', 'rate-limited');
+    }
     if (!username || !password) {
       return sendLoginFail(req, res, 401, 'Identifiant et mot de passe requis.', 'empty');
     }
@@ -813,6 +862,7 @@ app.post('/api/auth/login', (req, res) => {
     }
     const user = findUserByName(accounts, username);
     if (!user || !user.salt || !user.passHash) {
+      if (limited) loginLimiter.fail(limitKey);
       return sendLoginFail(req, res, 401, generic, 'unknown-user');
     }
     let ok = false;
@@ -822,8 +872,10 @@ app.post('/api/auth/login', (req, res) => {
       return sendLoginFail(req, res, 500, 'Vérification impossible. Réessaie.', 'verify-failed');
     }
     if (!ok) {
+      if (limited) loginLimiter.fail(limitKey);
       return sendLoginFail(req, res, 401, generic, 'bad-password');
     }
+    loginLimiter.reset(limitKey);
 
     let current = null;
     try { current = getSessionUser(req); } catch (e) { current = null; }
@@ -989,7 +1041,7 @@ app.get('/api/active-code', (req, res) => {
 });
 
 const linkState = {
-  code: String(Math.floor(100000 + Math.random() * 900000)),
+  code: String(crypto.randomInt(100000, 1000000)),
 };
 const pendingSatellites = new Map();
 let pairingMode = { on: false, name: '' };
@@ -1063,14 +1115,16 @@ app.get('/api/pair-offer', (req, res) => {
   res.json({ ok: true, url: fresh ? offer.url : '' });
 });
 
-app.post('/api/alarm-stop', (_req, res) => {
+// Arrêt d'alarme : tablette (notification Android) ou compte connecté seulement.
+function alarmStopRoute(req, res) {
+  if (!isLocalRequest(req) && !getSessionUser(req)) {
+    return res.status(401).json({ ok: false, error: 'Connexion requise' });
+  }
   stopAllRoomAlarms();
   res.json({ ok: true });
-});
-app.get('/api/alarm-stop', (_req, res) => {
-  stopAllRoomAlarms();
-  res.json({ ok: true });
-});
+}
+app.post('/api/alarm-stop', alarmStopRoute);
+app.get('/api/alarm-stop', alarmStopRoute);
 
 app.get('/c/:code', (req, res) => {
   const code = String(req.params.code || '').trim();
@@ -1084,7 +1138,8 @@ app.get('/c/:code', (req, res) => {
   sendHtml(res, req, 'controller.html');
 });
 
-app.get('/api/update/status', (_req, res) => {
+app.get('/api/update/status', (req, res) => {
+  if (!isLocalRequest(req)) return res.status(403).json({ ok: false, error: 'Réservé à la tablette' });
   try {
     res.json(updater.getStatus());
   } catch (e) {
@@ -1092,7 +1147,8 @@ app.get('/api/update/status', (_req, res) => {
   }
 });
 
-app.post('/api/update/apply', (_req, res) => {
+app.post('/api/update/apply', (req, res) => {
+  if (!isLocalRequest(req)) return res.status(403).json({ ok: false, error: 'Réservé à la tablette' });
   try { persist(); } catch (e) {}
   let result;
   try {
@@ -1553,7 +1609,18 @@ function pullControllersTo(pair) {
   }
 }
 
+// Ce que chaque appareil a le droit d'envoyer.
+const EVENTS_BEFORE_JOIN = new Set(['join', 'satellite-hello']);
+const EVENTS_SATELLITE = new Set(['satellite-hello', 'live-frame', 'media-captured', 'rename-device', 'talk-audio', 'talk-audio-ack']);
+
 io.on('connection', (socket) => {
+  socket.use(([event], next) => {
+    const role = socket.data.role;
+    if (!role && !EVENTS_BEFORE_JOIN.has(event)) return;
+    if (role === 'satellite' && !EVENTS_SATELLITE.has(event)) return;
+    next();
+  });
+
   socket.on('join', ({ code, role }) => {
     if (role !== 'controller' && role !== 'receiver') {
       socket.emit('join-error', { error: 'Rôle invalide' });
@@ -1675,12 +1742,33 @@ io.on('connection', (socket) => {
     }
     const wanted = cleanCamName(name);
     if (wanted) socket.data.camName = wanted;
+    if (socket.data.role === 'controller' || socket.data.role === 'receiver') return;
+    // Code de jumelage : seulement depuis le Wi-Fi de la maison, 5 essais / 10 min.
+    // Depuis Internet : mode « invité » uniquement (il faut accepter sur la tablette ou le téléphone).
     const key = String(k || '').trim();
-    if (key && key === linkState.code) {
-      acceptSatellite(socket, roomCode);
+    if (key && isLanRequest(socket.request)) {
+      const limitKey = clientKey(socket.request);
+      if (satelliteLimiter.blocked(limitKey)) {
+        socket.emit('satellite-wait', { error: 'Trop d’essais. Réessaie dans 10 minutes.' });
+        return;
+      }
+      if (key === linkState.code) {
+        satelliteLimiter.reset(limitKey);
+        acceptSatellite(socket, roomCode);
+        return;
+      }
+      satelliteLimiter.fail(limitKey);
+    }
+    if (socket.data.pendingGuest) {
+      socket.emit('satellite-wait', { guest: socket.data.pendingGuest });
       return;
     }
-    const guest = String(Math.floor(100000 + Math.random() * 900000));
+    if (pendingSatellites.size >= 20) {
+      socket.emit('satellite-wait', { error: 'Trop de demandes en attente. Réessaie plus tard.' });
+      return;
+    }
+    let guest = '';
+    do { guest = String(crypto.randomInt(100000, 1000000)); } while (pendingSatellites.has(guest));
     pendingSatellites.set(guest, socket.id);
     socket.data.pendingGuest = guest;
     socket.emit('satellite-wait', { guest });
@@ -2086,11 +2174,18 @@ io.on('connection', (socket) => {
   });
 
   // --- Réception du média capturé par le récepteur : permanent + copie purgeable ---
-  socket.on('media-captured', ({ type, data, ext }) => {
+  socket.on('media-captured', ({ type, data, ext } = {}) => {
     if (!socket.data.code) return;
+    // Seulement la tablette (en local) ou la 2e caméra ; noms de fichiers contrôlés (plus de ../).
+    const role = socket.data.role;
+    if (!(role === 'satellite' || (role === 'receiver' && isLocalRequest(socket.request)))) return;
+    const kind = type === 'video' ? 'video' : (type === 'photo' ? 'photo' : '');
+    const cleanExt = String(ext || '').toLowerCase();
+    if (!kind || !['jpg', 'jpeg', 'png', 'webm', 'mp4'].includes(cleanExt) || typeof data !== 'string') return;
     try {
       const buffer = Buffer.from(data, 'base64');
-      const filename = `${Date.now()}_${type}.${ext}`;
+      if (!buffer.length) return;
+      const filename = `${Date.now()}_${kind}.${cleanExt}`;
       fs.writeFileSync(path.join(RECEIVER_DIR, filename), buffer);
       fs.writeFileSync(path.join(CONTROLLER_DIR, filename), buffer);
       broadcastRoomState(socket.data.code, getRoom(socket.data.code));

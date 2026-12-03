@@ -1322,12 +1322,12 @@ function renderGallery(media) {
     const div = document.createElement('div');
     div.className = 'item';
     const el = m.type === 'video'
-      ? `<video src="${m.url}" controls></video>`
-      : `<img src="${m.url}" alt="">`;
+      ? `<video src="${escapeHtml(m.url)}" controls></video>`
+      : `<img src="${escapeHtml(m.url)}" alt="">`;
     div.innerHTML = `${el}
       <div class="gallery-actions">
-        <button type="button" class="save" data-url="${m.url}" data-name="${m.name}" data-type="${m.type || ''}" title="Enregistrer sur l’appareil">↓</button>
-        <button type="button" class="del" data-name="${m.name}" title="Effacer">✕</button>
+        <button type="button" class="save" data-url="${escapeHtml(m.url)}" data-name="${escapeHtml(m.name)}" data-type="${escapeHtml(m.type || '')}" title="Enregistrer sur l’appareil">↓</button>
+        <button type="button" class="del" data-name="${escapeHtml(m.name)}" title="Effacer">✕</button>
       </div>`;
     gallery.appendChild(div);
   });
@@ -1441,7 +1441,7 @@ function startBatteryWatch() {
     }
     const pencil = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4 11.5-11.5z"/></svg>';
     listEl.innerHTML = rows.map((r) => (
-      '<div class="device-row"><div class="device-name"><b>' + r.name + '</b>' +
+      '<div class="device-row"><div class="device-name"><b>' + escapeHtml(r.name) + '</b>' +
       '<button type="button" class="rename-btn" data-act="rename" data-id="' + r.id + '" title="Renommer">' + pencil + '</button>' +
       '<span class="status-dot' + (r.on ? ' on' : '') + '" title="' + (r.on ? 'En ligne' : 'Hors ligne') + '"></span></div>' +
       '<div class="device-actions">' +

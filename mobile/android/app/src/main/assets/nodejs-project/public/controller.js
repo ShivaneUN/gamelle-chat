@@ -933,7 +933,7 @@ socket.on('camera-facing', (payload) => {
 socket.on('camera-list', (cams) => {
   cameraList = Array.isArray(cams) ? cams : [];
   cameraSelect.innerHTML = cameraList
-    .map((c) => `<option value="${c.deviceId}">${c.label}</option>`)
+    .map((c) => `<option value="${escapeHtml(c.deviceId)}">${escapeHtml(c.label)}</option>`)
     .join('');
   if (!cameraList.length) {
     renderFacingBtn();
@@ -1357,12 +1357,12 @@ function renderGallery(media) {
     div.className = 'item';
     const mediaUrl = withAccess(m.url);
     const el = m.type === 'video'
-      ? `<video src="${mediaUrl}" controls></video>`
-      : `<img src="${mediaUrl}" alt="">`;
+      ? `<video src="${escapeHtml(mediaUrl)}" controls></video>`
+      : `<img src="${escapeHtml(mediaUrl)}" alt="">`;
     div.innerHTML = `${el}
       <div class="gallery-actions">
-        <button type="button" class="save" data-url="${mediaUrl}" data-name="${m.name}" data-type="${m.type || ''}" title="Enregistrer">↓</button>
-        <button type="button" class="del" data-name="${m.name}" title="Retirer de ma galerie">✕</button>
+        <button type="button" class="save" data-url="${escapeHtml(mediaUrl)}" data-name="${escapeHtml(m.name)}" data-type="${escapeHtml(m.type || '')}" title="Enregistrer">↓</button>
+        <button type="button" class="del" data-name="${escapeHtml(m.name)}" title="Retirer de ma galerie">✕</button>
       </div>`;
     gallery.appendChild(div);
   });
@@ -1519,7 +1519,7 @@ async function saveMediaToDevice(url, name, type) {
       rows.push({ id: 'cam2', name: names.cam2 || 'Caméra 2', on: !!snap.satellite });
     }
     listEl.innerHTML = rows.map((r) => (
-      '<div class="device-row"><div class="device-name"><b>' + r.name + '</b>' +
+      '<div class="device-row"><div class="device-name"><b>' + escapeHtml(r.name) + '</b>' +
       '<button type="button" class="rename-btn" data-act="rename" data-id="' + r.id + '" title="Renommer">' + pencil + '</button>' +
       '<span class="status-dot' + (r.on ? ' on' : '') + '" title="' + (r.on ? 'En ligne' : 'Hors ligne') + '"></span></div>' +
       '<div class="device-actions">' +

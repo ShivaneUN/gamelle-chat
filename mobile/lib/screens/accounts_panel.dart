@@ -132,8 +132,8 @@ class _AccountsPanelState extends State<AccountsPanel> {
       setState(() => _error = 'Identifiant trop court (min. 2).');
       return;
     }
-    if (pass.length < 4) {
-      setState(() => _error = 'Mot de passe trop court (min. 4).');
+    if (pass.length < 8) {
+      setState(() => _error = 'Mot de passe trop court (min. 8).');
       return;
     }
     if (pass != pass2) {
