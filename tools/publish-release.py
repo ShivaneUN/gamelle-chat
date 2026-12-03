@@ -110,40 +110,34 @@ def replace_version_near_top(path: Path, old: str, new: str, limit: int = 20) ->
     path.write_text("".join(lines), encoding="utf-8")
 
 
+def set_json_version(path: Path, version: str, limit: int = 20, max_hits: int = 1) -> None:
+    """Met la version dans les premières lignes d'un package.json / package-lock.json, quelle que soit l'ancienne."""
+    import re
+    lines = path.read_text(encoding="utf-8").splitlines(True)
+    found = 0
+    for i, line in enumerate(lines[:limit]):
+        new_line, n = re.subn(r'("version"\s*:\s*")[^"]*(")', r"\g<1>" + version + r"\g<2>", line, count=1)
+        if n:
+            lines[i] = new_line
+            found += 1
+            if found >= max_hits:
+                break
+    if found < 1:
+        raise SystemExit(f"ligne version introuvable dans {path}")
+    path.write_text("".join(lines), encoding="utf-8")
+
+
 def write_repo_version(version: str, version_code: int) -> None:
-    old = package_version()
-    if old == version:
-        pub = ROOT / "mobile/pubspec.yaml"
-        text = pub.read_text(encoding="utf-8")
-        needle = f"version: {version}+"
-        if needle not in text:
-            # Le nom est déjà bon ; on aligne seulement le versionCode.
-            import re
-            text2, n = re.subn(
-                r"^version:\s*" + re.escape(version) + r"\+\d+\s*$",
-                f"version: {version}+{version_code}",
-                text,
-                count=1,
-                flags=re.M,
-            )
-            if n != 1:
-                raise SystemExit("pubspec.yaml : versionCode non aligné")
-            pub.write_text(text2, encoding="utf-8")
-        return
-    replace_version_near_top(ROOT / "package.json", old, version)
-    replace_version_near_top(ROOT / "package-lock.json", old, version)
-    replace_version_near_top(ASSETS_NODE / "package.json", old, version)
-    replace_version_near_top(ASSETS_NODE / "package-lock.json", old, version)
+    """Aligne la version partout (même si un fichier avait pris du retard ou si un essai précédent s'est arrêté)."""
+    import re
+    # package.json : 1 ligne. package-lock.json : 2 lignes (racine + packages[""]), pas les dépendances.
+    for f, hits in ((ROOT / "package.json", 1), (ROOT / "package-lock.json", 2),
+                    (ASSETS_NODE / "package.json", 1), (ASSETS_NODE / "package-lock.json", 2)):
+        if f.exists():
+            set_json_version(f, version, max_hits=hits)
     pub = ROOT / "mobile/pubspec.yaml"
     text = pub.read_text(encoding="utf-8")
-    import re
-    text2, n = re.subn(
-        r"^version:\s*" + re.escape(old) + r"\+\d+\s*$",
-        f"version: {version}+{version_code}",
-        text,
-        count=1,
-        flags=re.M,
-    )
+    text2, n = re.subn(r"^version:[ \t]*\S+[ \t]*$", f"version: {version}+{version_code}", text, count=1, flags=re.M)
     if n != 1:
         raise SystemExit("pubspec.yaml : ligne version introuvable")
     pub.write_text(text2, encoding="utf-8")
